@@ -41,6 +41,14 @@ def create_database():
         )
     """)
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            is_organic INTEGER CHECK (is_organic IN (0, 1) OR is_organic IS NULL),
+            max_price REAL CHECK (max_price >= 0 OR max_price IS NULL)
+        )
+    """)
+
     products = [
         # --- Honey (8) ---
         (1,  "Organic Raw Honey",            "honey",        14.99, "Pure organic raw honey, unfiltered and cold-pressed",                1),

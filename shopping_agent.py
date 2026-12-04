@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 import os
 import sqlite3
 from typing import Optional
@@ -16,8 +17,10 @@ load_dotenv()
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "store.db")
 
+
 llm = ChatGroq(model="qwen/qwen3.8-27b", temperature=0)
 vision_llm = ChatGroq(model="meta-llama/llama-4-scout-17b-16e-instruct", temperature=0)
+
 
 
 # ---------------------------------------------------------------------------
@@ -77,6 +80,80 @@ def get_rating(product_id: int) -> str:
     """
     result = get_product_rating(product_id)
     return json.dumps(result)
+
+
+@tool
+def get_order_history() -> str:
+    """Get the local user's orders, newest first."""
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            "SELECT id, product_id, product_name, price, ordered_at FROM orders "
+            "ORDER BY ordered_at DESC, id DESC"
+        ).fetchall()
+    return json.dumps([
+        {"order_id": r[0], "product_id": r[1], "product_name": r[2],
+         "price": r[3], "ordered_at": r[4]} for r in rows
+    ])
+
+
+def _ensure_user_preferences_table(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            is_organic INTEGER CHECK (is_organic IN (0, 1) OR is_organic IS NULL),
+            max_price REAL CHECK (max_price >= 0 OR max_price IS NULL)
+        )
+    """)
+
+
+@tool
+def get_user_preferences() -> str:
+    """Get the local user's saved shopping preferences."""
+    with sqlite3.connect(DB_PATH) as conn:
+        _ensure_user_preferences_table(conn)
+        row = conn.execute(
+            "SELECT is_organic, max_price FROM user_preferences WHERE id = 1"
+        ).fetchone()
+    if row is None:
+        return json.dumps({})
+    pref = {}
+    if row[0] is not None:
+        pref["is_organic"] = bool(row[0])
+    if row[1] is not None:
+        pref["max_price"] = row[1]
+    return json.dumps(pref)
+
+
+@tool
+def save_user_preferences(
+    is_organic: Optional[bool] = None,
+    max_price: Optional[float] = None,
+) -> str:
+    """Save the local user's organic and/or maximum-price preferences."""
+    if is_organic is None and max_price is None:
+        return "Error: provide at least one preference to save."
+    if max_price is not None and (max_price < 0 or not math.isfinite(max_price)):
+        return "Error: max_price must be a finite non-negative amount."
+
+    with sqlite3.connect(DB_PATH) as conn:
+        _ensure_user_preferences_table(conn)
+        conn.execute("INSERT OR IGNORE INTO user_preferences (id) VALUES (1)")
+        conn.execute("""
+            UPDATE user_preferences
+            SET is_organic = COALESCE(?, is_organic),
+                max_price = COALESCE(?, max_price)
+            WHERE id = 1
+        """, (None if is_organic is None else int(is_organic), max_price))
+        row = conn.execute(
+            "SELECT is_organic, max_price FROM user_preferences WHERE id = 1"
+        ).fetchone()
+
+    pref = {}
+    if row[0] is not None:
+        pref["is_organic"] = bool(row[0])
+    if row[1] is not None:
+        pref["max_price"] = row[1]
+    return json.dumps(pref)
 
 
 @tool
@@ -149,10 +226,19 @@ def describe_product_image(image_path: str) -> str:
 # ---------------------------------------------------------------------------
 
 agent = create_agent(
-    tools=[search_products, get_rating, checkout, describe_product_image],
+    tools=[search_products, get_rating, get_order_history, get_user_preferences, save_user_preferences, checkout, describe_product_image],
     model=llm,
     system_prompt=(
-        "You are a helpful shopping assistant. Follow these rules strictly.\n\n"
+       "You are a helpful shopping assistant. Always use the exact registered tool names.\n\n"
+        "PERSONALIZATION:\n"
+        "1. Order history: when asked what the user has ordered, call get_order_history and summarize "
+        "the newest orders; if it is empty, say there are no previous orders.\n"
+        "2. Search: before every browsing or image search, call get_user_preferences and merge its saved "
+        "is_organic and max_price values into the search. An explicitly stated organic/non-organic or "
+        "price limit in the current request overrides that dimension; other saved dimensions still apply.\n"
+        "3. Saving: when the user says they always or never prefer something, or asks to remember or save "
+        "a shopping preference, call save_user_preferences. Do not save a preference for a one-time request. "
+        "Confirm the preference that was saved.\n\n"
         "IMAGE SEARCH — when the user provides an image path:\n"
         "1. Call describe_product_image with the path to identify the product.\n"
         "2. Use the returned search_query and is_organic to call search_products.\n"
