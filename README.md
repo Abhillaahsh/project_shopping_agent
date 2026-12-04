@@ -35,7 +35,7 @@ The app does not process payments or place external purchases. Checkout creates 
 ### 1. Clone the repository
 
 ```bash
-git clone < https://github.com/Abhillaahsh/project_shopping_agent >
+git clone https://github.com/Abhillaahsh/project_shopping_agent
 cd project_shopping_agent
 ```
 
